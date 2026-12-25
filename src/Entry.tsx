@@ -1,54 +1,79 @@
 import { useState } from 'react'
-import { Atm, Reading, dmy } from './data'
+import { Atm, Choice, Reading, Saved, choiceFor, dmy, iso, resolve } from './data'
+import Picker from './Picker'
 
-type Form = Record<keyof Reading, string>
-const blank: Form = { time: '', status: 'Operational', hrs: '', lit: '', ch: '', cl: '' }
-const hm = /^\d{1,2}\.[0-5]\d$/
-const mins = (v: string) => { const [h, m] = v.split('.'); return +h * 60 + +m }
+type Msg = { text: string; ok: boolean }
 
-export default function Entry({ atm, date, setDate, onSave }: { atm: Atm; date: string; setDate: (d: string) => void; onSave: (r: Reading) => string }) {
-  const prevDate = Object.keys(atm.rows).filter(d => d < date).sort().pop()
-  const prev = prevDate ? atm.rows[prevDate] : undefined
-  const old = atm.rows[date]
-  const [f, setF] = useState<Form>(() => old
-    ? (Object.fromEntries(Object.entries(old).map(([k, v]) => [k, String(v)])) as Form)
-    : { ...blank, ch: prev ? String(prev.ch) : '', cl: prev ? String(prev.cl) : '' })
-  const [msg, setMsg] = useState(old ? 'An entry exists for this date. Saving will update it.' : '')
-
-  function change(k: keyof Form, v: string) {
-    const next = { ...f, [k]: v }
-    if (!old && prev && (k === 'hrs' || k === 'lit')) {
-      next.ch = String(prev.ch + (hm.test(next.hrs) ? Math.round(mins(next.hrs) / 60) : 0))
-      next.cl = String(prev.cl + (+next.lit || 0))
-    }
-    setF(next)
+function Questions({ atm, onSave }: { atm: Atm; onSave: (date: string, r: Reading) => boolean }) {
+  const today = iso(new Date())
+  const fields = (d: string) => {
+    const r = atm.rows[d]
+    return { on: r ? r.on : null as boolean | null, h: r?.on ? String(r.h) : '', m: r?.on ? String(r.m) : '', l: r?.on ? String(r.l) : '' }
   }
-  function submit() {
-    if (!date || Object.values(f).some(v => v.trim() === '')) return setMsg('Fill in every field before saving.')
-    if (!hm.test(f.time) || mins(f.time) > 1439 || !hm.test(f.hrs) || mins(f.hrs) > 1440) return setMsg('Write time and hours like 6.05, with minutes from 00 to 59.')
-    if ([f.lit, f.ch, f.cl].some(v => +v < 0)) return setMsg('Numbers cannot be negative.')
-    let text = onSave({ time: f.time, status: f.status, hrs: f.hrs, lit: +f.lit, ch: +f.ch, cl: +f.cl })
-    if (prev && prevDate) {
-      const nextDay = (Date.parse(date) - Date.parse(prevDate)) / 864e5 === 1
-      if (+f.cl < prev.cl || +f.ch < prev.ch) text += ` Check the totals: they are lower than on ${dmy(prevDate)}.`
-      else if (nextDay && +f.cl - prev.cl !== +f.lit) text += ` Check total litres: it doesn't match the previous total plus today's litres.`
-    }
-    setMsg(text)
-  }
-  const input = (k: keyof Form, label: string, type = 'text') => (
-    <label>{label}<input type={type} min={0} value={f[k]} onChange={e => change(k, e.target.value)} /></label>)
+  const note = (d: string): Msg => ({ text: atm.rows[d] ? 'Already saved for this day. You can correct it and save again.' : '', ok: true })
+  const [date, setDate] = useState(today)
+  const [other, setOther] = useState(false)
+  const [f, setF] = useState(() => fields(today))
+  const [msg, setMsg] = useState(() => note(today))
+  const pickDate = (d: string) => { setDate(d); setF(fields(d)); setMsg(note(d)) }
+  const bad = (text: string) => setMsg({ text, ok: false })
 
-  return (<section>
-    <div id="msg" role="status">{msg}</div>
-    <div className="grid">
-      <label>Date<input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
-      {input('time', 'Status time (HH.MM)')}
-      <label>Status<select value={f.status} onChange={e => change('status', e.target.value)}><option>Operational</option><option>Non-operational</option></select></label>
-      {input('hrs', 'Hours run that day (H.MM)')}
-      {input('lit', 'Litres dispensed that day', 'number')}
-      {input('ch', 'Total hours as on date', 'number')}
-      {input('cl', 'Total litres as on date', 'number')}
+  function save() {
+    const h = f.h.trim(), m = f.m.trim(), l = f.l.trim(), num = /^\d+$/
+    if (!date || date > today) return bad('Question 1: pick today or an earlier day.')
+    if (f.on === null) return bad('Question 2: tap Yes or No.')
+    if (f.on) {
+      if (!num.test(h) || +h > 24) return bad('Question 3: type the hours, 0 to 24.')
+      if (!num.test(m) || +m > 59 || (+h === 24 && +m > 0)) return bad('Question 3: type the minutes, 0 to 59.')
+      if (!num.test(l)) return bad('Question 4: type the litres as a whole number.')
+    }
+    const now = new Date()
+    const time = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}`
+    const ok = onSave(date, { time, on: f.on, h: f.on ? +h : 0, m: f.on ? +m : 0, l: f.on ? +l : 0 })
+    setMsg({ text: ok ? 'Saved.' : 'Saved until you close the page. This browser blocked storage.', ok })
+  }
+  const input = (k: 'h' | 'm' | 'l', label: string) =>
+    <label>{label}<input inputMode="numeric" value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /></label>
+
+  return <div>
+    <h3>1. Which day?</h3>
+    <div className="row">
+      <button aria-pressed={!other} onClick={() => { setOther(false); pickDate(today) }}>Today, {dmy(today).slice(0, 5)}</button>
+      <button aria-pressed={other} onClick={() => setOther(true)}>Another day</button>
     </div>
-    <button className="main" onClick={submit}>Save entry</button>
-  </section>)
+    {other && <input type="date" aria-label="Day" max={today} value={date} onChange={e => pickDate(e.target.value)} />}
+    <h3>2. Was the water ATM working?</h3>
+    <div className="row">
+      <button aria-pressed={f.on === true} onClick={() => setF({ ...f, on: true })}>Yes</button>
+      <button aria-pressed={f.on === false} onClick={() => setF({ ...f, on: false })}>No</button>
+    </div>
+    {f.on && <>
+      <h3>3. How long did it run?</h3><div className="row">{input('h', 'Hours')}{input('m', 'Minutes')}</div>
+      <h3>4. How much water was given?</h3>{input('l', 'Litres')}
+    </>}
+    <button className="big main" onClick={save}>Save</button>
+    <p className={msg.ok ? 'msg ok' : 'msg'} role="status">{msg.text}</p>
+  </div>
+}
+
+export default function Entry({ data, update }: { data: Saved; update: (s: Saved) => boolean }) {
+  const [choice, setChoice] = useState<Choice>(() => choiceFor(data.atms, data.last))
+  const [changing, setChanging] = useState(!data.atms[data.last])
+  const { atm } = resolve(data.atms, choice)
+  const a = data.atms[atm]
+
+  return <section>
+    {a && !changing
+      ? <div className="tick">
+          <span><b>{a.village}, SIM {a.sim}</b><div className="note">{a.district}, {a.block}, {a.gp}</div></span>
+          <button onClick={() => setChanging(true)}>Change</button>
+        </div>
+      : <Picker atms={data.atms} choice={choice} onChange={setChoice} />}
+    {!a ? <p className="note">Choose your water ATM to continue.</p>
+      : <Questions key={atm} atm={a} onSave={(date, r) => {
+          setChanging(false)
+          setChoice(choiceFor(data.atms, atm))
+          return update({ atms: data.atms.map((x, i) => i === atm ? { ...x, rows: { ...x.rows, [date]: r } } : x), last: atm })
+        }} />}
+  </section>
 }
